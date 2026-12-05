@@ -1,0 +1,3 @@
+#!/bin/sh
+# Rebuild the local, gitignored home.md and repos.md after the shared tree changed.
+python3 "$(git rev-parse --show-toplevel)/scripts/build_index.py" >/dev/null || true

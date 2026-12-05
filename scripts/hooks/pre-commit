@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Refuse a commit that changes a shared note you don't own, or that adds anything from private/.
+
+Your handle: `git config vault.handle <github-login>` (scripts/setup.sh sets it).
+Handover: the current owner may change `owner:` to someone else in their own commit.
+Escape hatch for a reviewed fix agreed with the owner: VAULT_OWNER_OVERRIDE=1 git commit ...
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip())
+sys.path.insert(0, str(ROOT / "scripts"))
+from vault import EXEMPT, GENERATED, git_config, parse  # noqa: E402
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, cwd=ROOT).stdout
+
+
+def owner_at(rev, path):
+    text = git("show", f"{rev}:{path}")
+    meta, _ = parse(text)
+    return (meta or {}).get("owner")
+
+
+def main():
+    handle = git_config(ROOT, "vault.handle")
+    if not handle:
+        print("vault: set your handle first: git config vault.handle <github-login>")
+        return 1
+    errors = []
+    override = os.environ.get("VAULT_OWNER_OVERRIDE") == "1"
+    for line in git("diff", "--cached", "--name-status", "-M").splitlines():
+        status, *paths = line.split("\t")
+        new = paths[-1]
+        old = paths[0]
+        if any(p.startswith("private/") for p in paths):
+            errors.append(f"{new}: private/ is never committed")
+            continue
+        if not new.endswith(".md") or new in EXEMPT or new in GENERATED:
+            continue
+        if status[0] in "MDR" and not override:
+            was = owner_at("HEAD", old)
+            if was and was != handle:
+                errors.append(f"{old}: owned by {was}, not {handle}: open a PR for them to review")
+        if status[0] in "AR" and not override:
+            now = owner_at("", new)
+            if now != handle:
+                errors.append(f"{new}: a new shared note needs 'owner: {handle}'")
+    if errors:
+        print("\n".join(f"vault: {e}" for e in errors))
+        return 1
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "lint.py")], cwd=ROOT).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
